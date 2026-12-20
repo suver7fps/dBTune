@@ -27,6 +27,10 @@ public class ThickSlider extends View {
 
     public void setHeightDp(int h) { heightDp = h; requestLayout(); }
     private boolean scrub;
+    private boolean moon;
+
+    /** Иконка луны вместо динамика (для ночного света). */
+    public void setMoonIcon(boolean on) { moon = on; invalidate(); }
 
     public void setCurve(Curve c) { curve = c; }
 
@@ -105,8 +109,19 @@ public class ThickSlider extends View {
         c.drawRoundRect(0, 0, fw, h, rad, rad, fill);
         c.restore();
 
-        // иконка динамика
         float s = h * 0.36f, cx = rad, cy = h / 2f;
+        if (moon) {
+            // полумесяц: круг минус смещённый круг
+            Path a = new Path(), b = new Path();
+            a.addCircle(cx, cy, s * 0.55f, Path.Direction.CW);
+            b.addCircle(cx + s * 0.32f, cy - s * 0.22f, s * 0.45f, Path.Direction.CW);
+            a.op(b, Path.Op.DIFFERENCE);
+            c.drawPath(a, icon);
+            label.setTextSize(h * 0.26f);
+            c.drawText(text, w - rad * 0.8f, cy + label.getTextSize() * 0.36f, label);
+            return;
+        }
+        // иконка динамика
         speaker.reset();
         speaker.moveTo(cx - s * 0.55f, cy - s * 0.22f);
         speaker.lineTo(cx - s * 0.2f, cy - s * 0.22f);
@@ -123,6 +138,7 @@ public class ThickSlider extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (!isEnabled()) return false;
         float usable = Math.max(1f, getWidth() - getHeight());
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:

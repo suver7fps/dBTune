@@ -27,6 +27,14 @@ public class MainActivity extends Activity {
     private Button btnOn, btnOff;
     private final java.util.List<ThickSlider> sliders = new java.util.ArrayList<>();
     private float current;
+    private TextView nlStatus, nlHint;
+    private Button nlOn, nlOff;
+    private ThickSlider nlSlider;
+    private static final int AMBER = 0xFFEF9F27;
+    private final android.database.ContentObserver nlObserver =
+            new android.database.ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
+                @Override public void onChange(boolean self) { refreshNight(); }
+            };
     private boolean dark;
     private int fg, fgDim, cardBg, accent, trackColor;
 
@@ -67,6 +75,42 @@ public class MainActivity extends Activity {
         deviceText = text("", 13, fgDim);
         deviceText.setPadding(0, dp(2), 0, dp(12));
         root.addView(deviceText);
+
+        // --- Ночной свет ---
+        LinearLayout nl = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView nlTitle = header("Ночной свет");
+        head.addView(nlTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nlStatus = text("", 12, fgDim);
+        head.addView(nlStatus);
+        nl.addView(head);
+        nlHint = text("", 12, 0xFFFAC775);
+        nlHint.setVisibility(View.GONE);
+        nl.addView(nlHint);
+        LinearLayout nlRow = new LinearLayout(this);
+        nlRow.setPadding(0, dp(8), 0, 0);
+        nlOn = button("Включить", true);
+        nlOff = button("Отключить", false);
+        nlOn.setOnClickListener(v -> { NightLight.setOn(this, true); refreshNight(); });
+        nlOff.setOnClickListener(v -> { NightLight.setOn(this, false); refreshNight(); });
+        nlRow.addView(nlOn, weight());
+        nlRow.addView(new View(this), new LinearLayout.LayoutParams(dp(12), 1));
+        nlRow.addView(nlOff, weight());
+        nl.addView(nlRow);
+        nlSlider = new ThickSlider(this, trackColor, AMBER, Color.WHITE);
+        nlSlider.setHeightDp(48);
+        nlSlider.setMoonIcon(true);
+        nlSlider.setListener((v, user) -> {
+            if (!user) return;
+            NightLight.setWarmth(this, v);
+            updateNightLabels(v);
+        });
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(8);
+        nl.addView(nlSlider, nlp);
+        root.addView(nl);
 
         // --- Режим (сверху) ---
         LinearLayout mode = card();
@@ -150,6 +194,29 @@ public class MainActivity extends Activity {
         sliders.add(sl);
     }
 
+    private void refreshNight() {
+        boolean can = NightLight.canWrite(this);
+        boolean on = NightLight.isOn(this);
+        styleButton(nlOn, !on);
+        styleButton(nlOff, on);
+        nlOn.setEnabled(can && !on);
+        nlOff.setEnabled(can && on);
+        nlSlider.setEnabled(can);
+        nlSlider.setColors(trackColor, on ? AMBER : 0xFF5E5E5E);
+        nlHint.setVisibility(can ? View.GONE : View.VISIBLE);
+        nlHint.setText("Нужно разрешение: adb shell pm grant com.local.absvolume "
+                + "android.permission.WRITE_SECURE_SETTINGS");
+        float w = NightLight.warmth(this);
+        nlSlider.setValue(w);
+        updateNightLabels(w);
+    }
+
+    private void updateNightLabels(float w) {
+        boolean on = NightLight.isOn(this);
+        nlSlider.setText("Теплота " + Math.round(w * 100) + "%");
+        nlStatus.setText((on ? "Включён · " : "Выключен · ") + NightLight.tempFor(w) + " K");
+    }
+
     private void refreshSoon() {
         refresh();
         getWindow().getDecorView().postDelayed(this::refresh, 400);
@@ -206,12 +273,16 @@ public class MainActivity extends Activity {
         f.addAction(AudioManager.ACTION_HEADSET_PLUG);
         registerReceiver(receiver, f, RECEIVER_EXPORTED);
         VolumeService.apply(this); // восстановить эффект, если режим включён
+        getContentResolver().registerContentObserver(NightLight.uri(NightLight.KEY_ACTIVATED), false, nlObserver);
+        getContentResolver().registerContentObserver(NightLight.uri(NightLight.KEY_TEMP), false, nlObserver);
         refresh();
+        refreshNight();
     }
 
     @Override
     protected void onPause() {
         unregisterReceiver(receiver);
+        getContentResolver().unregisterContentObserver(nlObserver);
         super.onPause();
     }
 

@@ -2,7 +2,7 @@
 
 <h1 align="center">dBTune</h1>
 
-<p align="center">Тихая и плавная громкость для Bluetooth-наушников на Android 17</p>
+<p align="center">Тихая и плавная громкость для Bluetooth-наушников и ночной свет на Android 17</p>
 
 ---
 
@@ -22,6 +22,7 @@
   - **Фокус 20–30%**: половина хода пальца приходится на 20–30%;
   - **Лупа**: участок около 25% плавно растянут;
   - **Точная**: если вести палец ниже ползунка, он движется медленнее, вплоть до 10 раз.
+- **Ночной свет:** кнопки «Включить / Отключить» для системного ночного света и толстый ползунок теплоты (от самого холодного до самого тёплого оттенка, который допускает система). Если переключить ночной свет из шторки, ползунок обновится сам.
 - Уведомление с кнопками «Тише», «Громче» и «Отключить».
 - После перезагрузки телефона режим включается сам.
 
@@ -34,9 +35,15 @@
    adb shell pm grant com.local.absvolume android.permission.DUMP
    ```
 
-3. Откройте dBTune и нажмите **Включить**.
+3. Для блока «Ночной свет» один раз выдайте разрешение менять системные настройки. Без него кнопки и ползунок ночного света будут неактивны:
 
-После удаления приложения разрешение пропадает. При обновлении поверх старой версии оно сохраняется.
+   ```bash
+   adb shell pm grant com.local.absvolume android.permission.WRITE_SECURE_SETTINGS
+   ```
+
+4. Откройте dBTune и нажмите **Включить**.
+
+После удаления приложения разрешения пропадают. При обновлении поверх старой версии оно сохраняется.
 
 ## Сборка
 
@@ -53,9 +60,10 @@
 - `VolumeService` — фоновая служба. Она находит сессии плееров через `dumpsys audio`, подключает к каждой `DynamicsProcessing` с отрицательным входным усилением и сводит системный шаг громкости с ослаблением в одну шкалу.
 - `ThickSlider` — ползунок-«таблетка», шкала у него подменяемая.
 - `Curves` — нелинейные шкалы ползунка.
+- `NightLight` — системный ночной свет через `Settings.Secure` (`night_display_activated`, `night_display_color_temperature`).
 
 Проверено на Pixel 7 Pro с Android 17.
 
 ---
 
-**English:** dBTune brings back the "Disable absolute volume" behaviour removed in Android 17. It attenuates each player's audio session in software, so you get smooth, stepless volume that can go far below the lowest Bluetooth volume step. One-time setup: `adb shell pm grant com.local.absvolume android.permission.DUMP`.
+**English:** dBTune brings back the "Disable absolute volume" behaviour removed in Android 17. It attenuates each player's audio session in software, so you get smooth, stepless volume that can go far below the lowest Bluetooth volume step. It also has a Night Light toggle and warmth slider. One-time setup: `adb shell pm grant com.local.absvolume android.permission.DUMP` (volume) and `adb shell pm grant com.local.absvolume android.permission.WRITE_SECURE_SETTINGS` (Night Light).

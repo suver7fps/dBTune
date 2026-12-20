@@ -13,7 +13,8 @@ There is no Gradle, no test suite, and no linter. `build.sh` calls the SDK tools
 ```bash
 ./build.sh
 adb install -r dBTune.apk
-adb shell pm grant com.local.absvolume android.permission.DUMP   # once per install; survives `install -r`
+adb shell pm grant com.local.absvolume android.permission.DUMP                    # volume; once per install, survives `install -r`
+adb shell pm grant com.local.absvolume android.permission.WRITE_SECURE_SETTINGS   # Night Light
 ```
 
 You can override the paths with `ANDROID_HOME`, `JAVA_HOME`, `BUILD_TOOLS` (default 37.0.0), and `PLATFORM` (default android-37.0). minSdk is 34 and targetSdk is 36.
@@ -22,6 +23,7 @@ On a device, check that it works with these:
 - `adb logcat -d | grep AbsVolume` shows "attached to session N" for each player.
 - `adb shell dumpsys media.audio_flinger` should list a `Dynamics Processing` effect under each player's session, not only under session 0.
 - `adb shell dumpsys audio | grep AudioPlaybackConfiguration` shows the player sessions the service will target.
+- `adb shell dumpsys color_display | head -4` shows the Night Light state and colour temperature that the system actually applies.
 
 Releases: GitHub `suver7fps/dBTune`. The APK goes into a GitHub release (`gh release create vX.Y dBTune.apk`). It is not committed, see `.gitignore`.
 
@@ -47,6 +49,8 @@ Releases: GitHub `suver7fps/dBTune`. The APK goes into a GitHub release (`gh rel
 - `ThickSlider` stores the finger *position* and converts it through a pluggable `Curve` to and from the *level*. `getValue`/`setValue` and the listener always work in levels.
 - `Curves` holds the nonlinear mappings (log, piecewise "focus 20–30%", smooth "lens" built from a density table). Scrub mode slows the drag when the finger moves below the slider.
 - All five slider variants are shown at once and stay in sync. The user chose to keep all of them.
+
+**Night Light.** `NightLight` writes `Settings.Secure` `night_display_activated` and `night_display_color_temperature` directly (needs `WRITE_SECURE_SETTINGS`), and `ColorDisplayService` applies them at once. The slider's "warmth" 0..1 maps linearly from the framework's `config_nightDisplayColorTemperatureMax` (cold) to `…Min` (warm), read via `Resources.getSystem().getIdentifier`; the fallbacks are Pixel values 4082/2596 K. `MainActivity` keeps the card in sync with the quick-settings tile through a `ContentObserver` on both keys. Without the permission the buttons and slider are disabled and the card shows the adb command. The whole screen, Night Light card included, is meant to fit without scrolling on a ~1050 dp tall display; check a screenshot after layout changes.
 
 **Icons.**
 - The adaptive launcher icon (`res/mipmap-anydpi-v26`) uses vector foreground, background and monochrome layers. The monochrome and notification icons (`ic_stat`) cut the bars out of the fill with `evenOdd`.
