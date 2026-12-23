@@ -20,6 +20,7 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -112,12 +113,19 @@ public class VolumeService extends Service {
     private final Map<Integer, DynamicsProcessing> effects = new HashMap<>();
     private BroadcastReceiver sessionReceiver;
     private final Set<Integer> scanned = new HashSet<>();
+    private final Map<Integer, Long> missingSince = new HashMap<>();
+    private volatile int players;
+    /** Шаг номеров сессий в AudioFlinger (AUDIO_UNIQUE_ID_USE_MAX). */
+    private static final int SESSION_ID_STEP = 8;
+    /** Сколько будущих сессий держать с ослаблением наготове. */
+    private static final int AHEAD = 8;
+    private static final long MISSING_GRACE_MS = 2000;
     private HandlerThread worker;
     private Handler bg;
     private AudioManager.AudioPlaybackCallback playbackCb;
     static volatile boolean dumpAllowed = true;
     private static final Pattern CFG = Pattern.compile(
-            "^\\s*AudioPlaybackConfiguration piid:\\d+.*?usage=(\\w+).*?sessionId:(\\d+)");
+            "^(?:\\(not logged\\))?\\s*AudioPlaybackConfiguration piid:\\d+.*?usage=(\\w+).*?sessionId:(\\d+)");
     static volatile String lastStatus = "";
 
     static SharedPreferences prefs(Context c) {
@@ -198,20 +206,25 @@ public class VolumeService extends Service {
             @Override
             public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 bg.removeCallbacks(scanTask);
-                bg.postDelayed(scanTask, 150);
+                bg.post(scanTask);
             }
         };
         getSystemService(AudioManager.class).registerAudioPlaybackCallback(playbackCb, bg);
     }
 
     private final Runnable scanTask = this::scanSessions;
+    private final Runnable cleanupTask = this::scanSessions;
 
     /**
      * Находит сессии плееров (YouTube, Spotify…) через dumpsys audio.
      * Нужно разрешение DUMP: adb shell pm grant com.local.absvolume android.permission.DUMP
      */
     private void scanSessions() {
-        Set<Integer> found = new HashSet<>();
+        if (!isEnabled(this)) return;
+        // Номер берём ДО снимка: всё, что больше него, на момент снимка ещё не существовало.
+        int base = getSystemService(AudioManager.class).generateAudioSessionId();
+        Set<Integer> media = new HashSet<>();
+        Set<Integer> other = new HashSet<>();
         boolean ok = false;
         try {
             Process p = new ProcessBuilder("dumpsys", "audio").redirectErrorStream(true).start();
@@ -219,42 +232,74 @@ public class VolumeService extends Service {
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (line.contains("Permission Denial")) break;
+                    // Конец списка текущих плееров. Останавливаться на первой «чужой» строке
+                    // нельзя: внутри списка встречаются строки другого вида.
+                    if (ok && line.contains("ducked players")) break;
                     Matcher m = CFG.matcher(line);
                     if (!m.find()) continue;
                     ok = true;
-                    String usage = m.group(1);
                     int sid = Integer.parseInt(m.group(2));
-                    if (sid <= 0) continue;
-                    if (usage.equals("USAGE_MEDIA") || usage.equals("USAGE_GAME") || usage.equals("USAGE_UNKNOWN")) {
-                        found.add(sid);
-                    }
+                    if (sid > 0) (isMediaUsage(m.group(1)) ? media : other).add(sid);
                 }
             }
-            p.waitFor();
+            p.destroy();
         } catch (Throwable t) {
             Log.w(TAG, "dumpsys failed", t);
         }
         dumpAllowed = ok;
-        final boolean scanOk = ok;
-        new Handler(getMainLooper()).post(() -> {
+        boolean rescan = false;
+        synchronized (effects) {
             if (!isEnabled(this)) return;
-            if (scanOk) {
-                for (Integer old : new HashSet<>(scanned)) {
-                    if (!found.contains(old)) { detach(old); scanned.remove(old); }
-                }
-                for (Integer sid : found) {
-                    if (!effects.containsKey(sid)) { attach(sid); scanned.add(sid); }
-                }
+            Set<Integer> keep = new HashSet<>(media);
+            // Instagram и подобные создают новую сессию на каждый ролик и начинают играть через
+            // несколько мс. Номера сессий идут подряд, поэтому цепляемся к следующим заранее.
+            // Без списка плееров заранее не цепляемся: нечем отличить музыку от звонка.
+            if (ok && base > 0) {
+                for (int k = 1; k <= AHEAD; k++) keep.add(base + k * SESSION_ID_STEP);
             }
-            updateGain();
-            updateStatus();
-            sendBroadcast(new Intent(ACTION_STATE_CHANGED).setPackage(getPackageName()));
-        });
+            keep.removeAll(other); // звонки, будильники и уведомления не приглушаем
+            long now = SystemClock.elapsedRealtime();
+            for (Integer sid : new HashSet<>(scanned)) {
+                if (keep.contains(sid)) { missingSince.remove(sid); continue; }
+                // Плеер мог взять номер, но ещё не попасть в список: даём ему немного времени.
+                Long since = missingSince.get(sid);
+                if (!other.contains(sid) && ok && (since == null || now - since < MISSING_GRACE_MS)) {
+                    if (since == null) missingSince.put(sid, now);
+                    rescan = true;
+                    continue;
+                }
+                detach(sid);
+                scanned.remove(sid);
+                missingSince.remove(sid);
+            }
+            for (Integer sid : keep) attachNow(sid);
+            players = media.size();
+        }
+        if (rescan) {
+            bg.removeCallbacks(cleanupTask);
+            bg.postDelayed(cleanupTask, MISSING_GRACE_MS + 200);
+        }
+        updateGain();
+        updateStatus();
+        sendBroadcast(new Intent(ACTION_STATE_CHANGED).setPackage(getPackageName()));
+    }
+
+    static boolean isMediaUsage(String u) {
+        return u.equals("USAGE_MEDIA") || u.equals("USAGE_GAME") || u.equals("USAGE_UNKNOWN");
+    }
+
+    /** Подключить ослабление к сессии плеера, если ещё нет. true — если подключили сейчас. */
+    private boolean attachNow(int sid) {
+        synchronized (effects) {
+            if (effects.containsKey(sid)) return false;
+            attach(sid);
+            if (!effects.containsKey(sid)) return false;
+            scanned.add(sid);
+            return true;
+        }
     }
 
     private void updateStatus() {
-        int players = 0;
-        for (Integer k : effects.keySet()) if (k != 0) players++;
         lastStatus = dumpAllowed
                 ? "Ослабление действует на плееров: " + players
                 : "Нет разрешения видеть плееры — выдайте его через adb (см. инструкцию)";
@@ -296,27 +341,34 @@ public class VolumeService extends Service {
     }
 
     private void attach(int session) {
+        synchronized (effects) {
         if (effects.containsKey(session)) return;
         try {
             DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
                     false, 0, false, 0, false, 0, false).build();
             DynamicsProcessing dp = new DynamicsProcessing(Integer.MAX_VALUE, session, cfg);
+            dp.setInputGainAllChannelsTo(-atten(this)); // сразу с нужным ослаблением
+            dp.setEnabled(true);
             effects.put(session, dp);
             Log.i(TAG, "attached to session " + session);
         } catch (Throwable t) {
             Log.w(TAG, "attach failed for session " + session, t);
             if (session == 0) lastStatus = "Не удалось подключиться к общему выходу: " + t.getMessage();
         }
+        }
     }
 
     private void detach(int session) {
-        DynamicsProcessing dp = effects.remove(session);
-        if (dp != null) dp.release();
+        synchronized (effects) {
+            DynamicsProcessing dp = effects.remove(session);
+            if (dp != null) dp.release();
+        }
     }
 
     private void updateGain() {
         float gain = -atten(this);
+        synchronized (effects) {
         for (Map.Entry<Integer, DynamicsProcessing> e : effects.entrySet()) {
             try {
                 e.getValue().setInputGainAllChannelsTo(gain);
@@ -325,13 +377,16 @@ public class VolumeService extends Service {
                 Log.w(TAG, "gain failed for session " + e.getKey(), t);
             }
         }
+        }
     }
 
     private void releaseAll() {
-        for (DynamicsProcessing dp : effects.values()) {
-            try { dp.setEnabled(false); dp.release(); } catch (Throwable ignored) { }
+        synchronized (effects) {
+            for (DynamicsProcessing dp : effects.values()) {
+                try { dp.setEnabled(false); dp.release(); } catch (Throwable ignored) { }
+            }
+            effects.clear();
         }
-        effects.clear();
     }
 
     private PendingIntent svc(String action, int code) {
